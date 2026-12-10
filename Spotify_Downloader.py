@@ -2541,7 +2541,7 @@ class SettingsDialog(QDialog):
         self.setMinimumWidth(560)
         self._config = dict(config)
 
-        from PyQt6.QtWidgets import QLabel, QLineEdit
+        from PyQt6.QtWidgets import QLabel, QLineEdit, QSpinBox
 
         # Read-only QLineEdit: long paths scroll instead of truncating;
         # tooltip carries the full value.
@@ -2608,6 +2608,33 @@ class SettingsDialog(QDialog):
         self._lyrics_cb = QCheckBox()
         self._lyrics_cb.setChecked(self._config.get("lyrics", False))
 
+        # loudness normalisation: the checkbox gates the feature, the combo
+        # picks the target preset, and the spin box holds the "Custom" LUFS
+        # value. The preset and spin only make sense with normalisation on,
+        # and the spin only when the preset is "Custom".
+        self._normalise_cb = QCheckBox()
+        self._normalise_cb.setChecked(self._config.get("normalise_enabled", False))
+
+        self._loudness_preset_cb = QComboBox()
+        self._loudness_preset_cb.addItems(list(PRESET_TARGETS) + ["Custom"])
+        current_preset = self._config.get("loudness_preset", "Balanced")
+        if current_preset not in PRESET_TARGETS and current_preset != "Custom":
+            current_preset = "Balanced"
+        self._loudness_preset_cb.setCurrentText(current_preset)
+
+        self._custom_lufs_spin = QSpinBox()
+        self._custom_lufs_spin.setRange(int(CUSTOM_TARGET_MIN_LUFS), int(CUSTOM_TARGET_MAX_LUFS))
+        self._custom_lufs_spin.setSingleStep(1)
+        self._custom_lufs_spin.setSuffix(" LUFS")
+        try:
+            _custom = float(self._config.get("custom_lufs", DEFAULT_TARGET_LUFS))
+        except (TypeError, ValueError):
+            _custom = DEFAULT_TARGET_LUFS
+        self._custom_lufs_spin.setValue(int(_custom))
+
+        self._normalise_cb.toggled.connect(self._sync_normalisation_widgets)
+        self._loudness_preset_cb.currentTextChanged.connect(self._sync_normalisation_widgets)
+
         self._ui_scale_labels = {value: f"{value}%" for value in SUPPORTED_UI_SCALES}
         self._ui_scale_cb = QComboBox()
         for value in SUPPORTED_UI_SCALES:
@@ -2621,6 +2648,7 @@ class SettingsDialog(QDialog):
         # initial enable/disable sync needs every dependent combo to exist
         self._on_format_change(self._format_cb.currentText())
         self._update_filename_preview()
+        self._sync_normalisation_widgets()
 
         # Each setting owns its height as a QFrame+QVBoxLayout block:
         # QFormLayout computes row height from the label column and clips
@@ -2680,6 +2708,25 @@ class SettingsDialog(QDialog):
                 "auto keeps the source rate (YouTube audio is 48 kHz). "
                 "44.1 kHz matches CDs and older players. "
                 "Applies to mp3, flac and wav; opus and m4a keep their source rate.",
+            ),
+            (
+                "Loudness normalisation:",
+                self._normalise_cb,
+                "Off (default). On: every downloaded file is measured and re-encoded "
+                "to a consistent loudness before tags are written, so playlists and "
+                "albums stop jumping between quiet and loud tracks.",
+            ),
+            (
+                "Loudness target:",
+                self._loudness_preset_cb,
+                "Quiet −18, Balanced −16, Loud −14 LUFS. 'Custom' lets you set any "
+                "target between −24 and −9 LUFS.",
+            ),
+            (
+                "Custom target LUFS:",
+                self._custom_lufs_spin,
+                "Only used when the preset is 'Custom'. True peak never rises "
+                "above −1.5 dBTP, so the result stays within broadcast limits.",
             ),
             (
                 "Use closest result if no match:",
@@ -2838,6 +2885,16 @@ class SettingsDialog(QDialog):
         self._quality_cb.setEnabled(is_lossy)
         self._sample_rate_cb.setEnabled(fmt in ("mp3", "flac", "wav"))
 
+    def _sync_normalisation_widgets(self) -> None:
+        """Enable/disable sync for the normalisation settings: the preset
+        combo and spin only make sense with normalisation on, and the custom
+        LUFS value only when the preset is "Custom"."""
+        on = self._normalise_cb.isChecked()
+        self._loudness_preset_cb.setEnabled(on)
+        self._custom_lufs_spin.setEnabled(
+            on and self._loudness_preset_cb.currentText() == "Custom"
+        )
+
     def _disable_scales_larger_than_screen(self) -> None:
         """Grey out sizes at which the window would not fit this screen.
 
@@ -2876,6 +2933,9 @@ class SettingsDialog(QDialog):
         self._config["sample_rate"] = label_to_value.get(self._sample_rate_cb.currentText(), "auto")
         self._config["loose_match"] = self._loose_match_cb.isChecked()
         self._config["lyrics"] = self._lyrics_cb.isChecked()
+        self._config["normalise_enabled"] = self._normalise_cb.isChecked()
+        self._config["loudness_preset"] = self._loudness_preset_cb.currentText()
+        self._config["custom_lufs"] = float(self._custom_lufs_spin.value())
         scale_label_to_value = {v: k for k, v in self._ui_scale_labels.items()}
         self._config["ui_scale"] = scale_label_to_value.get(self._ui_scale_cb.currentText(), "100")
         return self._config
