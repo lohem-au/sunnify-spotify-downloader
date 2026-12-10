@@ -50,6 +50,14 @@ from PyQt6.QtCore import (
 )
 from yt_dlp import YoutubeDL
 
+from audio_normalisation import (
+    CUSTOM_TARGET_MAX_LUFS,
+    CUSTOM_TARGET_MIN_LUFS,
+    DEFAULT_TARGET_LUFS,
+    PRESET_TARGETS,
+    NormalisationError,
+    normalise_file,
+)
 from lyrics import fetch_lyrics
 from spotifydown_api import (
     ContentUnavailableError,
@@ -366,7 +374,7 @@ class _Setting:
     def __init__(self, key, default, kind, choices=(), scraper_kwarg=None, cli_flag=None, help=""):
         self.key = key
         self.default = default
-        self.kind = kind  # "choice" | "bool" | "path"
+        self.kind = kind  # "choice" | "bool" | "number" | "path"
         self.choices = choices
         self.scraper_kwarg = scraper_kwarg
         self.cli_flag = cli_flag
@@ -378,6 +386,11 @@ class _Setting:
             return value if isinstance(value, bool) else self.default
         if self.kind == "choice":
             return value if value in self.choices else self.default
+        if self.kind == "number":
+            try:
+                return float(value)
+            except (TypeError, ValueError):
+                return self.default
         return value if isinstance(value, str) or value is None else self.default
 
 
@@ -473,6 +486,31 @@ SETTINGS = (
         True,
         "bool",
         help="the desktop window's Add Meta Tags box (the cli always writes tags)",
+    ),
+    _Setting(
+        "normalise_enabled",
+        False,
+        "bool",
+        scraper_kwarg="normalise_enabled",
+        cli_flag="--normalise",
+        help="loudness-normalise each download to the target LUFS (two-pass)",
+    ),
+    _Setting(
+        "loudness_preset",
+        "Balanced",
+        "choice",
+        ("Quiet", "Balanced", "Loud", "Custom"),
+        scraper_kwarg="loudness_preset",
+        cli_flag="--loudness-preset",
+        help="loudness target: Quiet -18, Balanced -16, Loud -14, Custom LUFS",
+    ),
+    _Setting(
+        "custom_lufs",
+        DEFAULT_TARGET_LUFS,
+        "number",
+        scraper_kwarg="custom_lufs",
+        cli_flag="--custom-lufs",
+        help="custom loudness target in LUFS (-24 to -9)",
     ),
 )
 
@@ -954,6 +992,9 @@ class MusicScraper(QThread):
         loose_match: bool = False,
         fetch_lyrics: bool = False,
         cookies_file: str | None = None,
+        normalise_enabled: bool = False,
+        loudness_preset: str = "Balanced",
+        custom_lufs: float = DEFAULT_TARGET_LUFS,
     ):
         super().__init__()
         self.counter = 0  # Initialize counter to zero
@@ -969,6 +1010,18 @@ class MusicScraper(QThread):
         self.artist_first = bool(artist_first)
         self.title_only = bool(title_only)
         self.sample_rate = sample_rate if sample_rate in SUPPORTED_SAMPLE_RATES else "auto"
+        # opt-in: two-pass loudness normalisation of each downloaded file. Off by
+        # default so the original audio is left untouched unless the user asks.
+        self.normalise_enabled = bool(normalise_enabled)
+        self.loudness_preset = (
+            loudness_preset
+            if loudness_preset in ("Quiet", "Balanced", "Loud", "Custom")
+            else "Balanced"
+        )
+        try:
+            self.custom_lufs = float(custom_lufs)
+        except (TypeError, ValueError):
+            self.custom_lufs = DEFAULT_TARGET_LUFS
         # opt-in: when strict title/artist matching fails, fall back to the
         # duration-closest youtube result (recovers cross-script matches);
         # off by default so the wrong-audio safeguard (#52) stays the default.
@@ -1633,6 +1686,40 @@ class MusicScraper(QThread):
         log.debug("no playable audio landed for query set %r", queries)
         raise RuntimeError("no playable audio source found on YouTube for this track")
 
+    def _normalisation_target_lufs(self):
+        """Resolve the target LUFS from the configured preset (or custom value).
+
+        The "Custom" preset is clamped to the app's own allowance (-24 to -9 LUFS)
+        rather than failing, so an out-of-range custom value still normalises to
+        the nearest permitted target.
+        """
+        if self.loudness_preset == "Custom":
+            return max(CUSTOM_TARGET_MIN_LUFS, min(CUSTOM_TARGET_MAX_LUFS, self.custom_lufs))
+        return PRESET_TARGETS.get(self.loudness_preset, DEFAULT_TARGET_LUFS)
+
+    def _normalise_track_file(self, path, track_title):
+        """Two-pass loudness-normalise a downloaded file, if the feature is on.
+
+        Returns True when the file is ready (normalised, or normalisation is
+        disabled), False when normalisation was attempted and failed. On failure
+        the original file is left in place and the caller reports the track as
+        failed; the queue continues with the next track.
+        """
+        if not self.normalise_enabled:
+            return True
+        try:
+            normalise_file(
+                path,
+                self._normalisation_target_lufs(),
+                ffmpeg_dir=get_ffmpeg_path(),
+                quality=self.audio_quality,
+                sample_rate=self.sample_rate,
+            )
+            return True
+        except NormalisationError as exc:
+            log.warning("loudness normalisation failed for '%s': %s", track_title, exc)
+            return False
+
     def _download_one_track(self, track, playlist_folder_path, default_cover_url, track_num=0):
         """Download a single track. Runs inside a ThreadPoolExecutor worker.
 
@@ -1757,6 +1844,15 @@ class MusicScraper(QThread):
                     "track produced no audio file (no confident match or blocked): '%s'",
                     track_title,
                 )
+                with self._failed_lock:
+                    self._failed_tracks.append(track_title)
+                self._finish_track_ui(ok=False)
+                return track_title
+
+            # Loudness normalisation (opt-in): two-pass, in place, before tags
+            # are written, so the mutagen writers see the normalised audio.
+            if not self._normalise_track_file(final_path, track_title):
+                self.error_signal.emit(f"'{track_title}' - loudness normalisation failed")
                 with self._failed_lock:
                     self._failed_tracks.append(track_title)
                 self._finish_track_ui(ok=False)
@@ -2094,6 +2190,14 @@ class MusicScraper(QThread):
             with self._failed_lock:
                 self._failed_tracks.append(track_title)
             self.PlaylistCompleted.emit("Download failed - no audio file produced")
+            return
+
+        # Loudness normalisation (opt-in): two-pass, in place, before tags
+        # are written, so the mutagen writers see the normalised audio.
+        if not self._normalise_track_file(final_path, track_title):
+            with self._failed_lock:
+                self._failed_tracks.append(track_title)
+            self.PlaylistCompleted.emit("Download failed - loudness normalisation failed")
             return
 
         song_meta["file"] = final_path

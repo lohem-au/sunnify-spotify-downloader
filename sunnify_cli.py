@@ -686,6 +686,14 @@ def build_parser() -> argparse.ArgumentParser:
                 default=None,
                 help=f"{s.help} (default: {cfg[s.key] or 'off'}, from saved settings)",
             )
+        elif s.kind == "number":
+            dl.add_argument(
+                *names,
+                type=float,
+                metavar="NUM",
+                default=None,
+                help=f"{s.help} (default: {cfg[s.key]}, from saved settings)",
+            )
         else:
             dl.add_argument(
                 *names,
