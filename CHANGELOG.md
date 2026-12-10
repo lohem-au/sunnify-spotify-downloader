@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **opt-in loudness normalisation.** every downloaded track can be two-pass normalised to a configurable LUFS target before tagging: presets Quiet (−18), Balanced (−16, the default) and Loud (−14), or a custom target from −24 to −9 LUFS with a −1.5 dBTP true-peak ceiling. off by default, so existing downloads keep their original levels; the setting lives in the app's settings dialog and in `sunnify config`.
+
 ### Fixed
 - **lyrics come without timing marks.** some LRCLIB records keep their synced lyrics in the plain-text field, and the "[00:17.09]" stamps went into the file at the start of every line. the stamps, word timings and "[ar: ...]" header lines are removed now, along with trailing spaces and runs of blank lines; section markers like "[Chorus]" stay. across 538 real lyrics from 21 countries' charts, one record had timing marks and 19 had stray whitespace, and nothing else changed.
 

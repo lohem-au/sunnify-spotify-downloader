@@ -79,9 +79,11 @@ a = Analysis(
         ('lyrics.py', '.'),
         ('Template.py', '.'),
         ('sunnify_ui.py', '.'),
+        ('audio_normalisation.py', '.'),
     ] + ffmpeg_datas,
     hiddenimports=[
         'sunnify_cli',
+        'audio_normalisation',
         'PyQt6',
         'PyQt6.QtCore',
         'PyQt6.QtGui',
