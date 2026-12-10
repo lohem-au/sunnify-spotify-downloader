@@ -133,16 +133,16 @@ if is_mac:
         strip=False,
         upx=True,
         upx_exclude=[],
-        name='Sunnify',
+        name='Sunnify-Spotify-Downloader-Normalise',
     )
     app = BUNDLE(
         coll,
-        name='Sunnify.app',
+        name='Sunnify-Spotify-Downloader-Normalise.app',
         icon=icon_file,
         bundle_identifier='com.sunnypatel.sunnify',
         info_plist={
-            'CFBundleName': 'Sunnify',
-            'CFBundleDisplayName': 'Sunnify',
+            'CFBundleName': 'Sunnify-Spotify-Downloader-Normalise',
+            'CFBundleDisplayName': 'Sunnify-Spotify-Downloader-Normalise',
             'CFBundleGetInfoString': 'Spotify Playlist Downloader',
             'CFBundleIdentifier': 'com.sunnypatel.sunnify',
             'CFBundleVersion': '2.9.0',
